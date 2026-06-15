@@ -1,5 +1,4 @@
 const STORAGE_KEY = "cauliflowerArtAssessment.v1";
-const CLOUD_KEY = "cauliflowerArtAssessment.github";
 const grades = ["优+", "优", "良", "中", "0"];
 const gradeComments = {
   "优+": "像花菜森林里最亮的小作品：构思新鲜，画面完整，色彩和线条都很有活力。",
@@ -11,11 +10,8 @@ const gradeComments = {
 
 const $ = (id) => document.getElementById(id);
 let state = loadState();
-let cloud = loadCloudConfig();
 let selectedBulkStudents = new Set();
 let selectedGrade = "";
-let autoSyncTimer = null;
-let isCloudBusy = false;
 
 function uid() {
   return globalThis.crypto?.randomUUID?.() || `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -59,38 +55,10 @@ function loadState() {
   }
 }
 
-function loadCloudConfig() {
-  try {
-    return JSON.parse(localStorage.getItem(CLOUD_KEY)) || {
-      token: "",
-      repo: "",
-      path: "data/art-class.json",
-      branch: "main",
-      autoSync: false
-    };
-  } catch {
-    return { token: "", repo: "", path: "data/art-class.json", branch: "main", autoSync: false };
-  }
-}
-
-function saveLocal(message = "已本地保存", shouldAutoSync = true) {
+function saveLocal(message = "已本地保存") {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   setSaveStatus(message);
   render();
-  if (shouldAutoSync) queueAutoSync();
-}
-
-function saveCloudConfig() {
-  cloud = {
-    token: $("githubToken").value.trim(),
-    repo: $("githubRepo").value.trim(),
-    path: $("githubPath").value.trim() || "data/art-class.json",
-    branch: $("githubBranch").value.trim() || "main",
-    autoSync: $("autoSyncCloud").checked
-  };
-  localStorage.setItem(CLOUD_KEY, JSON.stringify(cloud));
-  renderCloudConfig();
-  setSaveStatus(cloud.autoSync ? "GitHub 配置已保存，自动云同步已开启" : "GitHub 配置已保存");
 }
 
 function currentClass() {
@@ -241,15 +209,11 @@ function bindEvents() {
     saveLocal("当前班级已清空");
   });
 
-  $("saveCloudConfigBtn").addEventListener("click", saveCloudConfig);
-  $("pushCloudBtn").addEventListener("click", () => pushToGitHub(true));
-  $("pullCloudBtn").addEventListener("click", pullFromGitHub);
 }
 
 function render() {
   ensureCurrentPointers();
   renderSelectors();
-  renderCloudConfig();
   renderSelectionStrip();
   renderSingleEvaluation();
   renderBulkGrades();
@@ -289,15 +253,6 @@ function renderSelectors() {
     ? cls.assignments.map((assignment) => `<option value="${assignment.id}">${assignment.date} · ${escapeHtml(assignment.title)}</option>`).join("")
     : `<option value="">请先创建课题</option>`;
   $("assignmentSelect").value = state.currentAssignmentId;
-}
-
-function renderCloudConfig() {
-  $("githubToken").value = cloud.token || "";
-  $("githubRepo").value = cloud.repo || "";
-  $("githubPath").value = cloud.path || "data/art-class.json";
-  $("githubBranch").value = cloud.branch || "main";
-  $("autoSyncCloud").checked = Boolean(cloud.autoSync);
-  $("cloudStatus").textContent = cloud.token && cloud.repo ? `已连接 ${cloud.repo}` : "未配置 GitHub";
 }
 
 function renderSelectionStrip() {
@@ -533,99 +488,6 @@ function exportCsv() {
   link.download = `${cls.name}-${state.term}-美术评价.csv`;
   link.click();
   URL.revokeObjectURL(url);
-}
-
-function queueAutoSync() {
-  if (!cloud.autoSync || !cloud.token || !cloud.repo || isCloudBusy) return;
-  clearTimeout(autoSyncTimer);
-  autoSyncTimer = setTimeout(() => pushToGitHub(false), 900);
-}
-
-async function pushToGitHub(showAlerts = true) {
-  if (showAlerts) saveCloudConfig();
-  if (!cloud.token || !cloud.repo || !cloud.path) {
-    if (showAlerts) alert("请先填写 GitHub Token、仓库和数据文件路径。");
-    return;
-  }
-  try {
-    isCloudBusy = true;
-    setSaveStatus("正在同步到 GitHub...");
-    const sha = await getGitHubFileSha();
-    const body = {
-      message: `保存花菜美术评价数据 ${new Date().toLocaleString("zh-CN")}`,
-      content: toBase64(JSON.stringify(state, null, 2)),
-      branch: cloud.branch || "main"
-    };
-    if (sha) body.sha = sha;
-    const res = await githubFetch(fileApiUrl(false), { method: "PUT", body: JSON.stringify(body) });
-    if (!res.ok) throw new Error(await res.text());
-    setSaveStatus("已同步到 GitHub 云端");
-  } catch (error) {
-    console.error(error);
-    if (showAlerts) alert("同步失败，请检查 Token 权限、仓库名称、分支和路径。");
-    setSaveStatus("GitHub 同步失败");
-  } finally {
-    isCloudBusy = false;
-  }
-}
-
-async function pullFromGitHub() {
-  saveCloudConfig();
-  if (!cloud.token || !cloud.repo || !cloud.path) {
-    alert("请先填写 GitHub Token、仓库和数据文件路径。");
-    return;
-  }
-  try {
-    isCloudBusy = true;
-    setSaveStatus("正在从 GitHub 读取...");
-    const res = await githubFetch(fileApiUrl(true));
-    if (!res.ok) throw new Error(await res.text());
-    const file = await res.json();
-    state = JSON.parse(fromBase64(file.content));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    selectedBulkStudents = new Set();
-    setSaveStatus("已从 GitHub 读取数据");
-    render();
-  } catch (error) {
-    console.error(error);
-    alert("读取失败，请确认云端文件已存在，且 Token 有读取权限。");
-    setSaveStatus("GitHub 读取失败");
-  } finally {
-    isCloudBusy = false;
-  }
-}
-
-async function getGitHubFileSha() {
-  const res = await githubFetch(fileApiUrl(true));
-  if (res.status === 404) return "";
-  if (!res.ok) throw new Error(await res.text());
-  const file = await res.json();
-  return file.sha;
-}
-
-function fileApiUrl(withRef = true) {
-  const base = `https://api.github.com/repos/${cloud.repo}/contents/${cloud.path}`;
-  return withRef ? `${base}?ref=${encodeURIComponent(cloud.branch || "main")}` : base;
-}
-
-function githubFetch(url, options = {}) {
-  return fetch(url, {
-    ...options,
-    headers: {
-      "Accept": "application/vnd.github+json",
-      "Authorization": `Bearer ${cloud.token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...(options.headers || {})
-    }
-  });
-}
-
-function toBase64(text) {
-  return btoa(unescape(encodeURIComponent(text)));
-}
-
-function fromBase64(text) {
-  return decodeURIComponent(escape(atob(text.replace(/\s/g, ""))));
 }
 
 function setSaveStatus(text) {

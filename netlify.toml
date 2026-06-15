@@ -1,0 +1,7 @@
+[build]
+  command = "node ./scripts/build-netlify.mjs"
+  publish = "site"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
